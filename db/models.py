@@ -1,50 +1,25 @@
 """
 db/models.py
 ────────────────────────────────────────────────────────────────
-MongoDB collections via Motor (async driver):
+SQLite backend via aiosqlite:
   - sessions      : per-work-session aggregate stats
-  - posture_events: time-series posture frames (downsampled)
+  - posture_events: time-series posture frames
   - nudges        : history of interventions + outcomes
-  - rl_metadata   : RL training metadata
+  - settings      : global settings (JSON blob)
 """
 
 import time
 import logging
+import json
+import aiosqlite
 from dataclasses import dataclass, asdict, field
 from typing import Optional, List, Any
-from motor.motor_asyncio import AsyncIOMotorClient
-from pymongo import ASCENDING, DESCENDING
 
 logger = logging.getLogger(__name__)
 
-MONGO_URI = "mongodb://localhost:27017"
-DB_NAME   = "posture_guardian"
+DB_PATH = "posture_guardian.db"
 
-
-class Database:
-    def __init__(self, uri: str = MONGO_URI):
-        self._client = AsyncIOMotorClient(uri)
-        self._db     = self._client[DB_NAME]
-
-        self.sessions       = self._db["sessions"]
-        self.posture_events = self._db["posture_events"]
-        self.nudges         = self._db["nudges"]
-        self.rl_metadata    = self._db["rl_metadata"]
-        self.settings       = self._db["settings"]
-
-    async def init_indexes(self):
-        """Create indexes on first run."""
-        await self.posture_events.create_index([("timestamp", ASCENDING)])
-        await self.posture_events.create_index([("session_id", ASCENDING)])
-        await self.sessions.create_index([("start_time", DESCENDING)])
-        await self.nudges.create_index([("session_id", ASCENDING)])
-        logger.info("MongoDB indexes created")
-
-    async def close(self):
-        self._client.close()
-
-
-# ── Document schemas ──────────────────────────────────────────
+# ── Document schemas (Unchanged) ──────────────────────────────
 
 @dataclass
 class SessionDoc:
@@ -62,7 +37,6 @@ class SessionDoc:
     def to_doc(self):
         return asdict(self)
 
-
 @dataclass
 class PostureEventDoc:
     session_id:    str
@@ -75,7 +49,6 @@ class PostureEventDoc:
 
     def to_doc(self):
         return asdict(self)
-
 
 @dataclass
 class NudgeDoc:
@@ -93,6 +66,86 @@ class NudgeDoc:
         return asdict(self)
 
 
+# ── Database Connection Manager ───────────────────────────────
+
+class Database:
+    def __init__(self, uri: str = DB_PATH):
+        # We accept `uri` just in case api/main.py passes something, but default to sqlite path.
+        self.db_path = uri
+        self._conn = None
+
+    async def get_conn(self) -> aiosqlite.Connection:
+        if self._conn is None:
+            self._conn = await aiosqlite.connect(self.db_path)
+            self._conn.row_factory = aiosqlite.Row
+        return self._conn
+
+    async def init_indexes(self):
+        """Creates SQLite tables (keeps the 'init_indexes' name for api/main.py compatibility)."""
+        conn = await self.get_conn()
+        
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS sessions (
+                session_id TEXT PRIMARY KEY,
+                start_time REAL,
+                end_time REAL,
+                avg_posture_score REAL,
+                min_posture_score REAL,
+                total_frames INTEGER,
+                bad_frames INTEGER,
+                nudges_sent INTEGER,
+                nudges_dismissed INTEGER,
+                active_app_summary TEXT
+            )
+        ''')
+
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS posture_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT,
+                timestamp REAL,
+                score REAL,
+                alert_level TEXT,
+                neck_tilt REAL,
+                shoulder_tilt REAL,
+                spine_lean REAL
+            )
+        ''')
+        await conn.execute('CREATE INDEX IF NOT EXISTS idx_pe_session ON posture_events(session_id)')
+        await conn.execute('CREATE INDEX IF NOT EXISTS idx_pe_time ON posture_events(timestamp)')
+
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS nudges (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT,
+                timestamp REAL,
+                severity TEXT,
+                message TEXT,
+                model TEXT,
+                active_app TEXT,
+                score_at_nudge REAL,
+                dismissed BOOLEAN,
+                score_after REAL
+            )
+        ''')
+        await conn.execute('CREATE INDEX IF NOT EXISTS idx_nudge_session ON nudges(session_id)')
+
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS settings (
+                id TEXT PRIMARY KEY,
+                data TEXT
+            )
+        ''')
+
+        await conn.commit()
+        logger.info("SQLite tables and indexes created")
+
+    async def close(self):
+        if self._conn:
+            await self._conn.close()
+            self._conn = None
+
+
 # ── High-level data access ────────────────────────────────────
 
 class SessionStore:
@@ -101,85 +154,157 @@ class SessionStore:
 
     async def create_session(self, session_id: str) -> SessionDoc:
         doc = SessionDoc(session_id=session_id, start_time=time.time())
-        await self._db.sessions.insert_one(doc.to_doc())
+        conn = await self._db.get_conn()
+        
+        await conn.execute(
+            """INSERT INTO sessions 
+               (session_id, start_time, avg_posture_score, min_posture_score, total_frames, 
+                bad_frames, nudges_sent, nudges_dismissed, active_app_summary) 
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (doc.session_id, doc.start_time, doc.avg_posture_score, doc.min_posture_score,
+             doc.total_frames, doc.bad_frames, doc.nudges_sent, doc.nudges_dismissed,
+             json.dumps(doc.active_app_summary))
+        )
+        await conn.commit()
         return doc
 
     async def end_session(self, session_id: str, stats: dict):
-        await self._db.sessions.update_one(
-            {"session_id": session_id},
-            {"$set": {**stats, "end_time": time.time()}},
-        )
+        conn = await self._db.get_conn()
+        stats["end_time"] = time.time()
+        
+        set_clauses = []
+        values = []
+        for k, v in stats.items():
+            set_clauses.append(f"{k} = ?")
+            values.append(json.dumps(v) if isinstance(v, dict) else v)
+            
+        values.append(session_id)
+        query = f"UPDATE sessions SET {', '.join(set_clauses)} WHERE session_id = ?"
+        
+        await conn.execute(query, values)
+        await conn.commit()
 
     async def log_posture_event(self, event: PostureEventDoc):
-        """Insert a downsampled posture event (e.g., every 5 seconds)."""
-        await self._db.posture_events.insert_one(event.to_doc())
+        conn = await self._db.get_conn()
+        await conn.execute(
+            """INSERT INTO posture_events 
+               (session_id, timestamp, score, alert_level, neck_tilt, shoulder_tilt, spine_lean) 
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (event.session_id, event.timestamp, event.score, event.alert_level, 
+             event.neck_tilt, event.shoulder_tilt, event.spine_lean)
+        )
+        await conn.commit()
 
     async def log_nudge(self, nudge: NudgeDoc):
-        await self._db.nudges.insert_one(nudge.to_doc())
+        conn = await self._db.get_conn()
+        await conn.execute(
+            """INSERT INTO nudges 
+               (session_id, timestamp, severity, message, model, active_app, score_at_nudge, dismissed, score_after) 
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (nudge.session_id, nudge.timestamp, nudge.severity, nudge.message,
+             nudge.model, nudge.active_app, nudge.score_at_nudge, nudge.dismissed, nudge.score_after)
+        )
+        await conn.commit()
 
     async def mark_nudge_dismissed(self, session_id: str, timestamp: float):
-        await self._db.nudges.update_one(
-            {"session_id": session_id, "timestamp": {"$gte": timestamp - 30}},
-            {"$set": {"dismissed": True}},
-            sort=[("timestamp", DESCENDING)],
+        conn = await self._db.get_conn()
+        # SQLite needs a subquery to LIMIT an UPDATE statement
+        await conn.execute(
+            """UPDATE nudges SET dismissed = 1 
+               WHERE id = (
+                   SELECT id FROM nudges 
+                   WHERE session_id = ? AND timestamp >= ? 
+                   ORDER BY timestamp DESC LIMIT 1
+               )""",
+            (session_id, timestamp - 30)
         )
+        await conn.commit()
 
     async def get_recent_sessions(self, limit: int = 30) -> List[dict]:
-        cursor = self._db.sessions.find(
-            {"end_time": {"$ne": None}},
-            sort=[("start_time", DESCENDING)],
-            limit=limit,
-        )
-        return [doc async for doc in cursor]
+        conn = await self._db.get_conn()
+        async with conn.execute(
+            "SELECT * FROM sessions WHERE end_time IS NOT NULL ORDER BY start_time DESC LIMIT ?", 
+            (limit,)
+        ) as cursor:
+            rows = await cursor.fetchall()
+            
+        results = []
+        for r in rows:
+            d = dict(r)
+            if "active_app_summary" in d and d["active_app_summary"]:
+                d["active_app_summary"] = json.loads(d["active_app_summary"])
+            results.append(d)
+        return results
 
     async def get_session_timeline(self, session_id: str) -> List[dict]:
-        cursor = self._db.posture_events.find(
-            {"session_id": session_id},
-            sort=[("timestamp", ASCENDING)],
-        )
-        return [doc async for doc in cursor]
+        conn = await self._db.get_conn()
+        async with conn.execute(
+            "SELECT * FROM posture_events WHERE session_id = ? ORDER BY timestamp ASC",
+            (session_id,)
+        ) as cursor:
+            rows = await cursor.fetchall()
+            
+        return [{k: v for k, v in dict(r).items() if k != "id"} for r in rows]
 
     async def get_analytics(self) -> dict:
-        """Aggregate analytics across all sessions."""
-        pipeline = [
-            {"$match": {"end_time": {"$ne": None}}},
-            {"$group": {
-                "_id": None,
-                "total_sessions": {"$sum": 1},
-                "avg_score":      {"$avg": "$avg_posture_score"},
-                "total_nudges":   {"$sum": "$nudges_sent"},
-                "dismiss_rate":   {"$avg": {
-                    "$cond": [
-                        {"$gt": ["$nudges_sent", 0]},
-                        {"$divide": ["$nudges_dismissed", "$nudges_sent"]},
-                        0,
-                    ]
-                }},
-            }},
-        ]
-        result = await self._db.sessions.aggregate(pipeline).to_list(1)
-        return result[0] if result else {}
+        conn = await self._db.get_conn()
+        query = """
+            SELECT 
+                COUNT(*) as total_sessions,
+                AVG(avg_posture_score) as avg_score,
+                SUM(nudges_sent) as total_nudges,
+                AVG(CASE WHEN nudges_sent > 0 THEN CAST(nudges_dismissed AS FLOAT) / nudges_sent ELSE 0 END) as dismiss_rate
+            FROM sessions 
+            WHERE end_time IS NOT NULL
+        """
+        async with conn.execute(query) as cursor:
+            row = await cursor.fetchone()
+            
+        if not row or row["total_sessions"] == 0:
+            return {}
+            
+        return {
+            "total_sessions": row["total_sessions"],
+            "avg_score": row["avg_score"] or 0.0,
+            "total_nudges": row["total_nudges"] or 0,
+            "dismiss_rate": row["dismiss_rate"] or 0.0
+        }
 
     async def get_or_create_settings(self) -> dict:
-        doc = await self._db.settings.find_one({"_id": "global"})
-        if not doc:
-            defaults = {
-                "_id":                 "global",
-                "ollama_model":        "llama3",
-                "camera_index":        0,
-                "alert_cooldown_secs": 180,
-                "posture_threshold":   0.65,
-                "deep_work_silent":    True,
-                "theme":               "dark",
-                "calibration_done":    False,
-            }
-            await self._db.settings.insert_one(defaults)
-            return defaults
-        return doc
+        conn = await self._db.get_conn()
+        async with conn.execute("SELECT data FROM settings WHERE id = 'global'") as cursor:
+            row = await cursor.fetchone()
+            
+        if row:
+            return json.loads(row["data"])
+            
+        defaults = {
+            "_id":                 "global",
+            "ollama_model":        "llama3",
+            "camera_index":        0,
+            "alert_cooldown_secs": 180,
+            "posture_threshold":   0.65,
+            "deep_work_silent":    True,
+            "theme":               "dark",
+            "calibration_done":    False,
+        }
+        await conn.execute(
+            "INSERT INTO settings (id, data) VALUES (?, ?)", 
+            ("global", json.dumps(defaults))
+        )
+        await conn.commit()
+        return defaults
 
     async def update_settings(self, updates: dict):
-        await self._db.settings.update_one(
-            {"_id": "global"},
-            {"$set": updates},
-            upsert=True,
+        current_settings = await self.get_or_create_settings()
+        
+        # Merge new updates into existing settings (replicates Mongo's $set behavior)
+        current_settings.update(updates)
+        current_settings["_id"] = "global"  # Ensure this isn't lost
+        
+        conn = await self._db.get_conn()
+        await conn.execute(
+            "UPDATE settings SET data = ? WHERE id = 'global'", 
+            (json.dumps(current_settings),)
         )
+        await conn.commit()
