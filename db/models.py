@@ -11,13 +11,16 @@ SQLite backend via aiosqlite:
 import time
 import logging
 import json
+import os
 import aiosqlite
 from dataclasses import dataclass, asdict, field
 from typing import Optional, List, Any
 
+from backend.config import cfg 
+
 logger = logging.getLogger(__name__)
 
-DB_PATH = "posture_guardian.db"
+
 
 # ── Document schemas (Unchanged) ──────────────────────────────
 
@@ -69,10 +72,16 @@ class NudgeDoc:
 # ── Database Connection Manager ───────────────────────────────
 
 class Database:
-    def __init__(self, uri: str = DB_PATH):
-        # We accept `uri` just in case api/main.py passes something, but default to sqlite path.
-        self.db_path = uri
+
+    def __init__(self, uri: str = None):
+        # Default to the config path if no URI is passed by main.py
+        self.db_path = uri or cfg.db_path
         self._conn = None
+        
+        # CRITICAL: Ensure the ~/.posture-guardian directory exists
+        db_dir = os.path.dirname(self.db_path)
+        if db_dir:
+            os.makedirs(db_dir, exist_ok=True)
 
     async def get_conn(self) -> aiosqlite.Connection:
         if self._conn is None:

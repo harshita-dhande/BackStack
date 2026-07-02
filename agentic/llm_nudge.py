@@ -234,5 +234,19 @@ class NudgeEngine:
                 fallback_used=True,
             )
 
+    FALLBACK_NUDGES = {
+    "gentle_nudge": [
+        "Heads up — you've been leaning forward for a few minutes.",
+        "Quick check: shoulders back, chin in.",
+    ],
+    "firm_nudge": [
+        "You've been slouching for a while. Roll your shoulders back and sit up.",
+        "Your spine is taking a beating. Adjust your posture now.",
+    ],
+    "break_reminder": [
+        "You've been at it for a long time. Stand up and stretch for 5 minutes.",
+        "Time for a break. Walk around, your back will thank you.",
+    ],
+}
     async def close(self):
         await self._client.aclose()

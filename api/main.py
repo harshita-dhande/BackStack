@@ -23,16 +23,18 @@ import logging
 import time
 import uuid
 import datetime
+import sys
+import os
 from contextlib import asynccontextmanager
 from typing import Optional
 
+# Setup path before importing internal modules
+sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+
+from backend.setup_check import check_environment
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-
-# Internal modules
-import sys, os
-sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from vision.pose_detector   import PostureDetector, PostureFrame
 from rl_brain.ppo_agent     import PPOAgent, PostureObservation
@@ -127,6 +129,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+@app.get("/api/setup")
+async def get_setup_status():
+    """
+    Returns the current environment status. 
+    The frontend uses this to determine if the setup wizard should be shown.
+    """
+    status = await check_environment()
+    return status
 
 # ── WebSocket: posture stream ─────────────────────────────────────────────────
 

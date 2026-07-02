@@ -9,15 +9,22 @@ Import this module instead of scattering os.getenv() calls.
 import os
 from dataclasses import dataclass, field
 from dotenv import load_dotenv
+import os
+from dataclasses import dataclass, field
+
+
 
 load_dotenv()
 
 
 @dataclass
 class Config:
-    # ── Database ───────────────────────────────────────────────
-    mongo_uri:      str = field(default_factory=lambda: os.getenv("MONGO_URI", "mongodb://localhost:27017"))
-    db_name:        str = "posture_guardian"
+
+    db_path: str = field(
+        default_factory=lambda: os.path.join(
+            os.path.expanduser("~"), ".posture-guardian", "data.db"
+        )
+    )
 
     # ── Ollama / LLM ───────────────────────────────────────────
     ollama_base:    str = field(default_factory=lambda: os.getenv("OLLAMA_BASE", "http://localhost:11434"))
@@ -29,7 +36,7 @@ class Config:
     frame_width:    int   = 640
     frame_height:   int   = 480
     target_fps:     int   = 30
-    blazepose_complexity: int = 2   # 0=Lite, 1=Full, 2=Heavy
+    blazepose_complexity: int = 1   # 0=Lite, 1=Full, 2=Heavy
 
     # ── Alert logic ────────────────────────────────────────────
     posture_threshold:    float = field(default_factory=lambda: float(os.getenv("POSTURE_THRESHOLD", "0.65")))
