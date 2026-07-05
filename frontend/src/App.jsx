@@ -1,5 +1,5 @@
 // src/App.jsx
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useStore } from "./store/useStore";
 import { usePostureSocket } from "./hooks/usePostureSocket";
 
@@ -10,6 +10,7 @@ import Settings            from "./pages/Settings";
 import Analytics           from "./pages/Analytics";
 import NudgeToasts         from "./components/NudgeToasts";
 import CalibrationOverlay  from "./components/CalibrationOverlay";
+import Setup               from "./pages/Setup";
 
 import {
   IconDash, IconHistory, IconNudges, IconSettings, IconBrain, IconAnalytics,
@@ -101,8 +102,29 @@ function Sidebar() {
 }
 
 export default function App() {
-  const { page } = useStore();
+  const { page, toggleMonitoring } = useStore();
   usePostureSocket();   // handles connect + auto-reconnect
+
+  useEffect(() => {
+    const isTauri = typeof window !== "undefined" && window.__TAURI_METADATA__ !== undefined;
+    if (isTauri) {
+      let unlistenPromise = null;
+      import("@tauri-apps/api/event").then(({ listen }) => {
+        unlistenPromise = listen("pause-monitoring", () => {
+          toggleMonitoring();
+        });
+      });
+      return () => {
+        if (unlistenPromise) {
+          unlistenPromise.then((unlisten) => unlisten());
+        }
+      };
+    }
+  }, [toggleMonitoring]);
+
+  const [setupCompleted, setSetupCompleted] = useState(() => {
+    return localStorage.getItem("setup_completed") === "true";
+  });
 
   const PageComponent = {
     dashboard: Dashboard,
@@ -111,6 +133,10 @@ export default function App() {
     nudges:    NudgeLog,
     settings:  Settings,
   }[page] ?? Dashboard;
+
+  if (!setupCompleted) {
+    return <Setup onComplete={() => setSetupCompleted(true)} />;
+  }
 
   return (
     <div className="app-shell">

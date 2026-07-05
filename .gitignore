@@ -37,3 +37,7 @@ docker-compose.override.yml
 
 # Logs
 *.log
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/bin/posture-backend-*

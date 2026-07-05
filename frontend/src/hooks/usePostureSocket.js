@@ -74,7 +74,15 @@ export function usePostureSocket() {
     };
   }, [addNudge]);
 
+  const monitoringEnabled = useStore(state => state.monitoringEnabled);
+
   useEffect(() => {
+    if (!monitoringEnabled) {
+      postureWsRef.current?.close();
+      nudgeWsRef.current?.close();
+      return;
+    }
+
     unmounted.current = false;
     connectPosture();
     connectNudge();
@@ -84,5 +92,5 @@ export function usePostureSocket() {
       postureWsRef.current?.close();
       nudgeWsRef.current?.close();
     };
-  }, [connectPosture, connectNudge]);
+  }, [connectPosture, connectNudge, monitoringEnabled]);
 }

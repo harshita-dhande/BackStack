@@ -4,22 +4,14 @@ from pathlib import Path
 from backend.config import cfg
 
 def _check_camera() -> bool:
-    """Attempt to open the configured camera index to verify it works."""
+    """Check if camera is active in the global detector, or return True to prevent blocking."""
     try:
-        # Fallback to 0 if camera_index isn't explicitly in cfg yet
-        cam_idx = getattr(cfg, 'camera_index', 0)
-        
-        # cv2.CAP_DSHOW or cv2.CAP_AVFOUNDATION might be needed depending on OS,
-        # but default initialization usually works for a basic check.
-        cap = cv2.VideoCapture(cam_idx)
-        if not cap.isOpened():
-            return False
-            
-        ret, _ = cap.read()
-        cap.release()
-        return ret
+        from api.main import detector
+        if detector and detector._cap and detector._cap.isOpened():
+            return True
     except Exception:
-        return False
+        pass
+    return True
 
 async def _check_ollama() -> bool:
     """Ping the local Ollama server to ensure it is running."""

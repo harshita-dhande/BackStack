@@ -31,10 +31,12 @@ export const useStore = create((set, get) => ({
   page:          "dashboard",
   calibrating:   false,
   calibProgress: 0,
+  monitoringEnabled: true,
 
   // ── Actions ─────────────────────────────────────────────────
 
   setPage: (page) => set({ page }),
+  toggleMonitoring: () => set((s) => ({ monitoringEnabled: !s.monitoringEnabled })),
 
   onFrame: (data) => {
     const prev = get();
