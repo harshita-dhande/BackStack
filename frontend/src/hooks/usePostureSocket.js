@@ -6,6 +6,7 @@
 
 import { useEffect, useRef, useCallback } from "react";
 import { useStore } from "../store/useStore";
+import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/api/notification";
 
 const RECONNECT_BASE_MS = 1_000;
 const RECONNECT_MAX_MS  = 16_000;
@@ -17,6 +18,8 @@ export function usePostureSocket() {
 
   const postureWsRef = useRef(null);
   const nudgeWsRef   = useRef(null);
+  const postureTimeoutRef = useRef(null);
+  const nudgeTimeoutRef   = useRef(null);
   const pRetry       = useRef(0);
   const nRetry       = useRef(0);
   const unmounted    = useRef(false);
@@ -45,10 +48,11 @@ export function usePostureSocket() {
 
     ws.onclose = () => {
       useStore.setState({ connected: false });
+      if (ws !== postureWsRef.current) return;
       if (unmounted.current) return;
       const delay = Math.min(RECONNECT_BASE_MS * 2 ** pRetry.current, RECONNECT_MAX_MS);
       pRetry.current += 1;
-      setTimeout(connectPosture, delay);
+      postureTimeoutRef.current = setTimeout(connectPosture, delay);
     };
   }, [onFrame, fetchHealth]);
 
@@ -59,22 +63,51 @@ export function usePostureSocket() {
     const ws = new WebSocket(`${WS_BASE()}/ws/nudges`);
     nudgeWsRef.current = ws;
 
-    ws.onmessage = (e) => {
+    ws.onmessage = async (e) => {
       try {
         const data = JSON.parse(e.data);
-        if (data.type === "nudge") addNudge(data);
+        if (data.type === "nudge") {
+          addNudge(data);
+
+          // Native OS notification
+          const isTauri = typeof window !== "undefined" && window.__TAURI_METADATA__ !== undefined;
+          if (isTauri) {
+            try {
+              const hasPermission = await isPermissionGranted();
+              if (hasPermission) {
+                sendNotification({ title: "BackStack", body: data.message });
+              }
+            } catch (err) {
+              console.error("Error sending Tauri native notification:", err);
+            }
+          }
+        }
       } catch (_) {}
     };
 
     ws.onclose = () => {
+      if (ws !== nudgeWsRef.current) return;
       if (unmounted.current) return;
       const delay = Math.min(RECONNECT_BASE_MS * 2 ** nRetry.current, RECONNECT_MAX_MS);
       nRetry.current += 1;
-      setTimeout(connectNudge, delay);
+      nudgeTimeoutRef.current = setTimeout(connectNudge, delay);
     };
   }, [addNudge]);
 
   const monitoringEnabled = useStore(state => state.monitoringEnabled);
+
+  useEffect(() => {
+    const isTauri = typeof window !== "undefined" && window.__TAURI_METADATA__ !== undefined;
+    if (isTauri) {
+      isPermissionGranted().then((granted) => {
+        if (!granted) {
+          requestPermission();
+        }
+      }).catch((err) => {
+        console.error("Error checking/requesting Tauri notification permission:", err);
+      });
+    }
+  }, []);
 
   useEffect(() => {
     if (!monitoringEnabled) {
@@ -91,6 +124,8 @@ export function usePostureSocket() {
       unmounted.current = true;
       postureWsRef.current?.close();
       nudgeWsRef.current?.close();
+      if (postureTimeoutRef.current) clearTimeout(postureTimeoutRef.current);
+      if (nudgeTimeoutRef.current) clearTimeout(nudgeTimeoutRef.current);
     };
   }, [connectPosture, connectNudge, monitoringEnabled]);
 }

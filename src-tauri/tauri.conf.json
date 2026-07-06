@@ -13,6 +13,9 @@
     "allowlist": {
       "shell": {
         "sidecar": true
+      },
+      "notification": {
+        "all": true
       }
     },
     "bundle": {

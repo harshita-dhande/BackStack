@@ -15,11 +15,9 @@ import time
 import asyncio
 from dataclasses import dataclass
 from typing import Optional
+from backend.config import cfg
 
 logger = logging.getLogger(__name__)
-
-OLLAMA_BASE   = "http://localhost:11434"
-DEFAULT_MODEL = "llama3"
 
 # ── Message severity templates ────────────────────────────────────────────────
 
@@ -148,9 +146,9 @@ def _build_prompt(req: NudgeRequest) -> str:
 class NudgeEngine:
     def __init__(
         self,
-        ollama_base: str = OLLAMA_BASE,
-        model: str = DEFAULT_MODEL,
-        timeout: float = 8.0,
+        ollama_base: str = cfg.ollama_base,
+        model: str = cfg.ollama_model,
+        timeout: float = cfg.llm_timeout,
     ):
         self.ollama_base = ollama_base
         self.model       = model
@@ -164,7 +162,16 @@ class NudgeEngine:
         try:
             r = await self._client.get("/api/tags")
             self._available = r.status_code == 200
-        except Exception:
+            if not self._available:
+                logger.warning("Ollama responded with status code %s during health check", r.status_code)
+        except httpx.ConnectError as exc:
+            logger.error("Ollama health check failed (Connection Refused): %s. Make sure Ollama is running at %s.", exc, self.ollama_base)
+            self._available = False
+        except httpx.TimeoutException as exc:
+            logger.error("Ollama health check timed out (Timeout): %s.", exc)
+            self._available = False
+        except Exception as exc:
+            logger.error("Unexpected error during Ollama health check: %s (%s)", type(exc).__name__, exc)
             self._available = False
         return self._available
 
@@ -223,8 +230,38 @@ class NudgeEngine:
                 model=self.model,
             )
 
+        except httpx.ConnectError as exc:
+            logger.error("OLLAMA ERROR: Connection Refused! Details: %s. Please verify that Ollama is running locally at %s", exc, self.ollama_base)
+            self._available = False
+            return NudgeResponse(
+                message=_get_fallback(req.severity),
+                severity=req.severity,
+                timestamp=time.time(),
+                model="fallback",
+                fallback_used=True,
+            )
+        except httpx.TimeoutException as exc:
+            logger.error("OLLAMA ERROR: Request Timed Out after %s seconds! Details: %s. Your model might be cold-booting.", self.timeout, exc)
+            self._available = False
+            return NudgeResponse(
+                message=_get_fallback(req.severity),
+                severity=req.severity,
+                timestamp=time.time(),
+                model="fallback",
+                fallback_used=True,
+            )
+        except httpx.HTTPStatusError as exc:
+            logger.error("OLLAMA ERROR: HTTP Failure! Status Code: %d | Response Text: %s", exc.response.status_code, exc.response.text)
+            self._available = False
+            return NudgeResponse(
+                message=_get_fallback(req.severity),
+                severity=req.severity,
+                timestamp=time.time(),
+                model="fallback",
+                fallback_used=True,
+            )
         except Exception as exc:
-            logger.warning("Ollama error (%s) — using fallback", exc)
+            logger.error("OLLAMA ERROR: Unexpected Exception! Type: %s | Message: %s", type(exc).__name__, exc)
             self._available = False
             return NudgeResponse(
                 message=_get_fallback(req.severity),

@@ -27,9 +27,9 @@ class Config:
     )
 
     # ── Ollama / LLM ───────────────────────────────────────────
-    ollama_base:    str = field(default_factory=lambda: os.getenv("OLLAMA_BASE", "http://localhost:11434"))
+    ollama_base:    str = field(default_factory=lambda: os.getenv("OLLAMA_BASE", "http://127.0.0.1:11434"))
     ollama_model:   str = field(default_factory=lambda: os.getenv("OLLAMA_MODEL", "llama3"))
-    llm_timeout:    float = 8.0
+    llm_timeout:    float = 30.0
 
     # ── Camera / perception ────────────────────────────────────
     camera_index:   int   = field(default_factory=lambda: int(os.getenv("CAMERA_INDEX", "0")))

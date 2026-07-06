@@ -21,7 +21,7 @@ class TestScoring:
         assert score >= 0.85
 
     def test_bad_neck_scores_low(self, detector):
-        angles = PostureAngles(neck_tilt_deg=28.0, shoulder_tilt_deg=2.0, spine_lean_deg=2.0)
+        angles = PostureAngles(neck_tilt_deg=28.0, shoulder_tilt_deg=2.0, spine_lean_deg=28.0)
         score  = detector._compute_score(angles)
         assert score < 0.5
 

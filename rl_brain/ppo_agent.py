@@ -179,10 +179,19 @@ class PPOAgent:
 
         # Cooldown tracking
         self._last_alert_ts: float = 0.0
+        self._prev_alert_ts: float = 0.0
         self._alert_count:   int   = 0
         self._dismiss_count: int   = 0
 
         logger.info("PPO Agent ready | device=%s | weights=%s", self.device, weights_path)
+
+    def record_alert(self, ts: Optional[float] = None):
+        """Record that an alert was delivered, shifting the last alert timestamp."""
+        if ts is None:
+            ts = time.time()
+        self._prev_alert_ts = self._last_alert_ts
+        self._last_alert_ts = ts
+        self._alert_count += 1
 
     # ── Inference ─────────────────────────────────────────────────────────────
 
@@ -266,8 +275,15 @@ class PPOAgent:
                 reward -= 0.3       # missed a needed intervention
 
         else:  # an alert was delivered
-            self._last_alert_ts = time.time()
-            self._alert_count  += 1
+            now = time.time()
+            # Fallback if record_alert wasn't called beforehand (e.g. in tests)
+            if now - self._last_alert_ts > 5.0:
+                self.record_alert(now)
+
+            # Spacing between the current alert and the previous alert
+            time_since_prev = float('inf')
+            if self._prev_alert_ts > 0:
+                time_since_prev = self._last_alert_ts - self._prev_alert_ts
 
             improvement = score_after - score_before
             reward += improvement * 3.0          # reward proportional to posture gain
@@ -278,6 +294,10 @@ class PPOAgent:
                 reward -= 0.2                    # deep-work interrupt penalty
             if improvement > 0.10:
                 reward += 0.3                    # bonus for measurable improvement
+
+            # Heavily penalize the model if it fired a nudge too soon after a previous one (< 300s)
+            if time_since_prev < 300.0:
+                reward -= 2.0
 
         return float(np.clip(reward, -2.0, 2.0))
 

@@ -72,13 +72,15 @@ export const useStore = create((set, get) => ({
   },
 
   dismissNudge: (id) => {
+    const nudge = get().nudges.find((n) => n.id === id);
+    const severity = nudge?.severity || "gentle_nudge";
     set((s) => ({ nudges: s.nudges.filter((n) => n.id !== id) }));
     // Send feedback to backend
     fetch("/api/feedback", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        action:        "gentle_nudge",
+        action:        severity,
         dismissed:     true,
         score_before:  get().postureScore,
         score_after:   get().postureScore,

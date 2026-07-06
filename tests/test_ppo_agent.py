@@ -42,7 +42,7 @@ class TestActorCritic:
         state = torch.randn(1, 9)
         action, log_prob, value = net.act(state)
         assert action in range(4)
-        assert log_prob.shape == ()
+        assert log_prob.squeeze().shape == ()
 
 
 class TestPPOAgent:

@@ -43,7 +43,8 @@ class PostureAngles:
     neck_tilt_deg: float = 0.0          # forward head posture
     shoulder_tilt_deg: float = 0.0      # left/right imbalance
     spine_lean_deg: float = 0.0         # forward lean of torso
-    head_forward_cm: float = 0.0        # estimated head-forward distance
+    head_z: float = 0.0                 # average Z depth of nose/ears
+    shoulder_z: float = 0.0             # average Z depth of shoulders
 
 
 @dataclass
@@ -88,8 +89,8 @@ class PostureDetector:
 
     # Tuning weights for the composite posture score
     WEIGHTS = {
-        "neck_tilt":      0.40,
-        "shoulder_tilt":  0.25,
+        "neck_tilt":      0.45,
+        "shoulder_tilt":  0.20,
         "spine_lean":     0.35,
     }
 
@@ -159,13 +160,17 @@ class PostureDetector:
                 neck_tilt_deg=np.mean([s.neck_tilt_deg for s in self._baseline_samples]),
                 shoulder_tilt_deg=np.mean([s.shoulder_tilt_deg for s in self._baseline_samples]),
                 spine_lean_deg=np.mean([s.spine_lean_deg for s in self._baseline_samples]),
+                head_z=np.mean([s.head_z for s in self._baseline_samples]),
+                shoulder_z=np.mean([s.shoulder_z for s in self._baseline_samples]),
             )
             self._calibrating = False
             logger.info(
-                "Calibration complete. Baseline → neck=%.1f° shoulder=%.1f° spine=%.1f°",
+                "Calibration complete. Baseline → neck=%.1f° shoulder=%.1f° spine=%.1f° head_z=%.4f shoulder_z=%.4f",
                 self._baseline.neck_tilt_deg,
                 self._baseline.shoulder_tilt_deg,
                 self._baseline.spine_lean_deg,
+                self._baseline.head_z,
+                self._baseline.shoulder_z,
             )
 
     # ── Core processing ───────────────────────────────────────────────────────
@@ -188,9 +193,12 @@ class PostureDetector:
 
         lm = results.pose_landmarks.landmark
         angles = self._compute_angles(lm)
+        had_calibrating = self._calibrating
         self._maybe_finish_calibration(angles)
 
         score = self._compute_score(angles)
+        if had_calibrating and not self._calibrating:
+            logger.info("Score after calibration: %.4f", score)
         alert = self._classify(score)
 
         if self.draw_landmarks:
@@ -229,40 +237,55 @@ class PostureDetector:
     # ── Angle calculations ────────────────────────────────────────────────────
 
     def _compute_angles(self, lm) -> PostureAngles:
-        # ── Neck tilt (ear–shoulder–hip angle) ───────────────────────────────
-        # Use right side; fallback to left if low visibility
-        ear       = lm[RIGHT_EAR]
-        shoulder  = lm[RIGHT_SHOULDER]
-        hip       = lm[RIGHT_HIP]
+        # Depth of head (average of nose, left ear, right ear)
+        head_z = (lm[NOSE].z + lm[LEFT_EAR].z + lm[RIGHT_EAR].z) / 3.0
+        # Depth of shoulders (average of left/right shoulders)
+        shoulder_z = (lm[LEFT_SHOULDER].z + lm[RIGHT_SHOULDER].z) / 2.0
 
-        if ear.visibility < 0.5:
-            ear = lm[LEFT_EAR]
-            shoulder = lm[LEFT_SHOULDER]
-            hip = lm[LEFT_HIP]
+        # ── Neck tilt (symmetric: ear midpoint to shoulder midpoint vector) ──
+        ear_mid_x = (lm[LEFT_EAR].x + lm[RIGHT_EAR].x) / 2.0
+        ear_mid_y = (lm[LEFT_EAR].y + lm[RIGHT_EAR].y) / 2.0
+        sh_mid_x = (lm[LEFT_SHOULDER].x + lm[RIGHT_SHOULDER].x) / 2.0
+        sh_mid_y = (lm[LEFT_SHOULDER].y + lm[RIGHT_SHOULDER].y) / 2.0
 
-        neck_tilt = _angle_between(ear, shoulder, hip)
-        # Perfect upright ≈ 170°; we convert deviation to tilt metric
-        neck_tilt_deg = abs(180.0 - neck_tilt)
+        dx = ear_mid_x - sh_mid_x
+        dy = sh_mid_y - ear_mid_y
+        neck_tilt_deg = abs(math.degrees(math.atan2(dx, dy + 1e-9)))
+
+        # Apply Z-axis forward translation penalty if baseline exists
+        if self._baseline:
+            z_dev = self._baseline.head_z - head_z
+            if z_dev > 0.02:
+                neck_tilt_deg += (z_dev - 0.02) * 200.0  # heavily penalize forward depth translation
 
         # ── Shoulder tilt ─────────────────────────────────────────────────────
         ls = lm[LEFT_SHOULDER]; rs = lm[RIGHT_SHOULDER]
-        shoulder_tilt_deg = abs(ls.y - rs.y) * 100   # normalised coord diff → degrees proxy
+        dx_sh = rs.x - ls.x
+        dy_sh = rs.y - ls.y
+        angle = math.degrees(math.atan2(dy_sh, dx_sh))
+        shoulder_tilt_deg = abs(angle)
 
         # ── Spine lean (shoulder midpoint vs hip midpoint) ────────────────────
         lh = lm[LEFT_HIP]; rh = lm[RIGHT_HIP]
-        shoulder_mid_x = (ls.x + rs.x) / 2
         hip_mid_x      = (lh.x + rh.x) / 2
-        shoulder_mid_y = (ls.y + rs.y) / 2
         hip_mid_y      = (lh.y + rh.y) / 2
 
-        dx = shoulder_mid_x - hip_mid_x
-        dy = hip_mid_y - shoulder_mid_y + 1e-9   # positive = down
-        spine_lean_deg = abs(math.degrees(math.atan2(dx, dy)))
+        dx_sp = sh_mid_x - hip_mid_x
+        dy_sp = hip_mid_y - sh_mid_y
+        spine_lean_deg = abs(math.degrees(math.atan2(dx_sp, dy_sp + 1e-9)))
+
+        # Apply Z-axis forward translation penalty for shoulders if baseline exists
+        if self._baseline:
+            sh_dev = self._baseline.shoulder_z - shoulder_z
+            if sh_dev > 0.02:
+                spine_lean_deg += (sh_dev - 0.02) * 250.0  # heavily penalize forward shoulder drift (slouching)
 
         return PostureAngles(
             neck_tilt_deg=round(neck_tilt_deg, 2),
-            shoulder_tilt_deg=round(shoulder_tilt_deg * 30, 2),  # scale to degrees
+            shoulder_tilt_deg=round(shoulder_tilt_deg, 2),
             spine_lean_deg=round(spine_lean_deg, 2),
+            head_z=round(head_z, 4),
+            shoulder_z=round(shoulder_z, 4),
         )
 
     # ── Scoring ───────────────────────────────────────────────────────────────
@@ -276,15 +299,17 @@ class PostureDetector:
             neck_tilt_deg=5.0,
             shoulder_tilt_deg=3.0,
             spine_lean_deg=4.0,
+            head_z=0.0,
+            shoulder_z=0.0,
         )
 
-        def penalty(actual, base, max_dev):
-            dev = max(0.0, actual - base)
+        def penalty(actual, base, max_dev, tolerance=2.0):
+            dev = max(0.0, actual - base - tolerance)
             return min(1.0, dev / max_dev)
 
-        neck_pen     = penalty(angles.neck_tilt_deg,     baseline.neck_tilt_deg,     25.0)
-        shoulder_pen = penalty(angles.shoulder_tilt_deg, baseline.shoulder_tilt_deg, 20.0)
-        spine_pen    = penalty(angles.spine_lean_deg,    baseline.spine_lean_deg,    20.0)
+        neck_pen     = penalty(angles.neck_tilt_deg,     baseline.neck_tilt_deg,     12.0, tolerance=3.0)
+        shoulder_pen = penalty(angles.shoulder_tilt_deg, baseline.shoulder_tilt_deg, 10.0, tolerance=2.0)
+        spine_pen    = penalty(angles.spine_lean_deg,    baseline.spine_lean_deg,    12.0, tolerance=3.0)
 
         composite_penalty = (
             self.WEIGHTS["neck_tilt"]      * neck_pen +

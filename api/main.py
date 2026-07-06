@@ -65,6 +65,10 @@ _last_frame:            Optional[PostureFrame] = None
 _nudge_clients:         list  = []
 _last_db_event_ts:      float = 0.0
 DB_EVENT_INTERVAL       = 5.0        # write posture event every 5 s
+_slouch_start_time:     Optional[float] = None
+_last_rule_nudge_ts:    float = 0.0
+RULE_NUDGE_COOLDOWN     = 60.0       # 60 seconds cooldown for forced nudges
+_consecutive_good:      int   = 0
 
 # ── Lifespan ──────────────────────────────────────────────────────────────────
 
@@ -143,6 +147,7 @@ async def get_setup_status():
 @app.websocket("/ws/posture")
 async def ws_posture(websocket: WebSocket):
     global _consecutive_bad, _score_window, _last_frame, _last_db_event_ts
+    global _slouch_start_time, _last_rule_nudge_ts, _consecutive_good
 
     await websocket.accept()
     logger.info("Posture WS client connected")
@@ -198,10 +203,64 @@ async def ws_posture(websocket: WebSocket):
                 is_weekend             = datetime.datetime.now().weekday() >= 5,
             )
 
-            action = ppo.decide(obs)
+            # Rule-based Slouch Tracking with 1-second (30 frames) debounce
+            if frame.posture_score < 0.65:
+                if _slouch_start_time is None:
+                    _slouch_start_time = now
+                _consecutive_good = 0
+            else:
+                _consecutive_good += 1
+                if _consecutive_good >= 30:
+                    _slouch_start_time = None
+                    _consecutive_good = 0
 
-            if action != "do_nothing" and nudge_eng:
-                asyncio.create_task(_deliver_nudge(action, frame, obs, window_info))
+            # Log current slouch time if tracking
+            if _slouch_start_time is not None:
+                slouch_duration = now - _slouch_start_time
+                print(f"[TRACKER] Slouching for {slouch_duration:.1f} seconds...")
+
+            # Check 15-second rule trigger
+            trigger_forced_nudge = False
+            if _slouch_start_time is not None and (now - _slouch_start_time) >= 15.0:
+                if (now - _last_rule_nudge_ts) >= RULE_NUDGE_COOLDOWN:
+                    trigger_forced_nudge = True
+                    _slouch_start_time = None
+                    _consecutive_good = 0
+                    _last_rule_nudge_ts = now
+
+            if trigger_forced_nudge:
+                action = "firm_nudge"
+                logger.info("Deterministic 15-second rule triggered! Forcing alert.")
+                # Feed back heavy penalty to PPO agent
+                ppo.feedback(reward=-2.0, done=False)
+                # Deliver nudge
+                if nudge_eng and _nudge_clients:
+                    ppo.record_alert(now)
+                    asyncio.create_task(_deliver_nudge(action, frame, obs, window_info))
+            else:
+                # Normal PPO-governed loop
+                # Throttle decisions: only allow nudge actions if posture is bad for at least 3 seconds (90 frames)
+                if frame.alert_level != "good" and _consecutive_bad < 90:
+                    action = "do_nothing"
+                else:
+                    action = ppo.decide(obs)
+
+                if frame.alert_level != "good" and _consecutive_bad % 10 == 0:
+                    logger.info("PPO decided action: %s (consec_bad=%d, score=%.2f)", action, _consecutive_bad, frame.posture_score)
+
+                # Do not trigger a nudge if no nudge clients are connected (to avoid wasting the cooldown)
+                if action != "do_nothing" and not _nudge_clients:
+                    action = "do_nothing"
+
+                # Strict global cooldown check
+                GLOBAL_COOLDOWN_SECONDS = 300
+                if action != "do_nothing" and (now - ppo._last_alert_ts) < GLOBAL_COOLDOWN_SECONDS:
+                    ppo.feedback(reward=-2.0, done=False)
+                    action = "do_nothing"
+
+                if action != "do_nothing" and nudge_eng:
+                    ppo.record_alert(now)
+                    asyncio.create_task(_deliver_nudge(action, frame, obs, window_info))
 
             # Emit frame to WebSocket client
             await websocket.send_json({
