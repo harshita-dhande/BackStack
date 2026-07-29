@@ -466,6 +466,19 @@ async def nudge_feedback(body: FeedbackPayload):
     return {"status": "ok", "reward": round(reward, 4)}
 
 
+@app.post("/api/test-nudge")
+async def test_nudge(msg: str = "BackStack: Sit up straight! Your posture needs adjustment."):
+    payload = {
+        "type": "nudge",
+        "severity": "firm_nudge",
+        "message": msg,
+        "timestamp": time.time(),
+        "app": "BackStack",
+    }
+    await _broadcast_nudge(payload)
+    return {"status": "ok", "sent": payload}
+
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=8000, reload=False, workers=1)

@@ -7,15 +7,16 @@ Import this module instead of scattering os.getenv() calls.
 """
 
 import os
+import sys
 from dataclasses import dataclass, field
 from dotenv import load_dotenv
-import os
-from dataclasses import dataclass, field
-
-
 
 load_dotenv()
 
+def get_resource_path(relative_path: str) -> str:
+    if hasattr(sys, '_MEIPASS'):
+        return os.path.join(sys._MEIPASS, relative_path)
+    return os.path.join(os.path.dirname(os.path.dirname(__file__)), relative_path)
 
 @dataclass
 class Config:
@@ -44,7 +45,7 @@ class Config:
     deep_work_silent:     bool  = field(default_factory=lambda: os.getenv("DEEP_WORK_SILENT", "true").lower() == "true")
 
     # ── RL brain ───────────────────────────────────────────────
-    rl_weights_path:   str = "rl_brain/weights/ppo_posture.pt"
+    rl_weights_path:   str = field(default_factory=lambda: get_resource_path("rl_brain/weights/ppo_posture.pt"))
     rl_buffer_size:    int = 64
     rl_learning_rate:  float = 3e-4
 

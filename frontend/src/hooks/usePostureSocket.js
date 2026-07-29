@@ -6,12 +6,16 @@
 
 import { useEffect, useRef, useCallback } from "react";
 import { useStore } from "../store/useStore";
+import { invoke } from "@tauri-apps/api/tauri";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/api/notification";
 
 const RECONNECT_BASE_MS = 1_000;
 const RECONNECT_MAX_MS  = 16_000;
-const WS_BASE = () =>
-  `${window.location.protocol === "https:" ? "wss" : "ws"}://${window.location.host}`;
+const WS_BASE = () => {
+  const host = window.location.hostname;
+  const port = window.location.port === "3000" ? "8000" : window.location.port;
+  return `${window.location.protocol === "https:" ? "wss" : "ws"}://${host}${port ? `:${port}` : ""}`;
+};
 
 export function usePostureSocket() {
   const { onFrame, addNudge, fetchHealth } = useStore();
@@ -69,17 +73,23 @@ export function usePostureSocket() {
         if (data.type === "nudge") {
           addNudge(data);
 
-          // Native OS notification
-          const isTauri = typeof window !== "undefined" && window.__TAURI_METADATA__ !== undefined;
-          if (isTauri) {
-            try {
-              const hasPermission = await isPermissionGranted();
-              if (hasPermission) {
-                sendNotification({ title: "BackStack", body: data.message });
-              }
-            } catch (err) {
-              console.error("Error sending Tauri native notification:", err);
-            }
+          const nudgeText = data.message || "Time to adjust your posture!";
+
+          // Trigger native OS notification via Rust Tauri command or JS notification API fallback
+          try {
+            invoke("send_native_notification", { title: "BackStack", body: nudgeText })
+              .catch(async () => {
+                let permissionGranted = await isPermissionGranted();
+                if (!permissionGranted) {
+                  const permission = await requestPermission();
+                  permissionGranted = permission === "granted";
+                }
+                if (permissionGranted) {
+                  sendNotification({ title: "BackStack", body: nudgeText });
+                }
+              });
+          } catch (err) {
+            console.error("Error sending Tauri native notification:", err);
           }
         }
       } catch (_) {}
@@ -96,18 +106,23 @@ export function usePostureSocket() {
 
   const monitoringEnabled = useStore(state => state.monitoringEnabled);
 
+  // Check & request notification permission on mount
   useEffect(() => {
-    const isTauri = typeof window !== "undefined" && window.__TAURI_METADATA__ !== undefined;
-    if (isTauri) {
-      isPermissionGranted().then((granted) => {
-        if (!granted) {
-          requestPermission();
+    async function initNotificationPermission() {
+      try {
+        let permissionGranted = await isPermissionGranted();
+        if (!permissionGranted) {
+          const permission = await requestPermission();
+          permissionGranted = permission === "granted";
         }
-      }).catch((err) => {
-        console.error("Error checking/requesting Tauri notification permission:", err);
-      });
+      } catch (err) {
+        console.error("Failed to check/request notification permission:", err);
+      }
     }
+    initNotificationPermission();
   }, []);
+
+  // ── Posture stream ──────────────────────────────────────────
 
   useEffect(() => {
     if (!monitoringEnabled) {

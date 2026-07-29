@@ -35,7 +35,7 @@
         "icons/icon.icns",
         "icons/icon.ico"
       ],
-      "identifier": "com.postureguardian.app",
+      "identifier": "com.backstack.app",
       "longDescription": "Desktop AI that watches your posture and alerts you locally.",
       "macOS": {
         "entitlements": null,
@@ -45,7 +45,7 @@
       },
       "resources": [],
       "shortDescription": "Privacy-absolute desktop AI posture monitor.",
-      "targets": "all",
+      "targets": ["app"],
       "windows": {
         "certificateThumbprint": null,
         "digestAlgorithm": "sha256",

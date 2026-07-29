@@ -11,6 +11,7 @@ datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('torch')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
+datas += [('rl_brain/weights/ppo_posture.pt', 'rl_brain/weights')]
 
 a = Analysis(
     ['api/main.py'],

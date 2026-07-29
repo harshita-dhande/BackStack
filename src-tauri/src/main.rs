@@ -29,6 +29,15 @@ fn check_backend_health() -> bool {
   false
 }
 
+#[tauri::command]
+fn send_native_notification(app: tauri::AppHandle, title: String, body: String) {
+  let identifier = app.config().tauri.bundle.identifier.clone();
+  let _ = tauri::api::notification::Notification::new(identifier)
+    .title(title)
+    .body(body)
+    .show();
+}
+
 fn main() {
   // System Tray configuration
   let open = CustomMenuItem::new("open".to_string(), "Open Dashboard");
@@ -48,9 +57,15 @@ fn main() {
   let child_process_clone = child_process.clone();
 
   tauri::Builder::default()
+    .invoke_handler(tauri::generate_handler![send_native_notification])
     .manage(BackendProcess { child: child_process.clone() })
     .system_tray(system_tray)
     .on_system_tray_event(|app, event| match event {
+      SystemTrayEvent::LeftClick { .. } => {
+        let window = app.get_window("main").unwrap();
+        window.show().unwrap();
+        window.set_focus().unwrap();
+      }
       SystemTrayEvent::MenuItemClick { id, .. } => {
         let window = app.get_window("main").unwrap();
         match id.as_str() {
@@ -105,8 +120,8 @@ fn main() {
             break;
           }
           attempts += 1;
-          if attempts > 60 {
-            eprintln!("Backend failed to start after 30 seconds.");
+          if attempts > 180 {
+            eprintln!("Backend failed to start after 90 seconds.");
             break;
           }
           thread::sleep(Duration::from_millis(500));
